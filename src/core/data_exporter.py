@@ -68,8 +68,8 @@ class DataExporter:
             protocol=frame.protocol,
             raw_data=frame.raw_data,
             fields=frame.fields,
-            is_valid=frame.is_valid,
-            error_msg=frame.error_msg,
+            is_valid=getattr(frame, "is_valid", True),
+            error_msg=getattr(frame, "error_msg", ""),
         )
 
     def export_csv(self, filepath: str) -> bool:
@@ -90,7 +90,8 @@ class DataExporter:
 
                 # 写入表头
                 header = ["时间戳", "方向", "协议", "原始数据(HEX)", "有效"] + field_names
-                if any(r.error_msg for r in self.data_buffer):
+                has_errors = any(r.error_msg for r in self.data_buffer)
+                if has_errors:
                     header.append("错误信息")
                 writer.writerow(header)
 
@@ -110,7 +111,7 @@ class DataExporter:
                         row.append(str(value))
 
                     # 添加错误信息
-                    if record.error_msg:
+                    if has_errors:
                         row.append(record.error_msg)
 
                     writer.writerow(row)

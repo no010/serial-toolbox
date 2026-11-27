@@ -29,6 +29,8 @@ class AppConfig:
     show_timestamp: bool = True
     auto_scroll: bool = True
     send_newline: bool = True
+    receive_encoding: str = "UTF-8"
+    line_ending: str = "LF"
     theme: str = "dark"  # dark | light
     language: str = "zh"  # zh | en
 

@@ -1,6 +1,6 @@
 # 串口调试助手 — 交付说明 (Delivery Notes)
 
-版本：**0.1.0**　|　分支：`feat/production-grade-delivery`　|　许可：MIT
+版本：**0.1.0**　|　分支：`master`　|　许可：MIT
 
 ---
 
@@ -15,7 +15,8 @@
 - 协议解析：Modbus RTU + CAN / I²C / SPI / LIN / DMX512 / UART 包，以及**自定义 JSON 模板协议**（含嵌套子帧 / TLV 递归）
 - 数据曲线图：通道可绑定原始字节流 / 协议字段 / Modbus 寄存器，支持时间轴、XY 李萨如、冻结、光标测量、CSV 导出
 - Python 脚本引擎（`send` / `wait_response` / 断点：编辑器行号槽点击打/撤，暂停、单步、跨运行存活）
-- 多串口对比、数据导出、日志轮转、主题切换（亮/暗，持久化）、国际化（中/英，运行时切换并持久化）
+- 多串口对比、结构化 CSV/JSON 导出、会话录制与变速回放、日志轮转、主题切换（亮/暗，持久化）、国际化（中/英，运行时切换并持久化）
+- 接收搜索/冻结、UTF-8/GBK、LF/CRLF/CR 行尾
 - I2C 调试（CH347 / CH341 USB 桥）：总线扫描、寄存器读写、24 系列 EEPROM 整片读写与校验
 
 ---
@@ -28,7 +29,7 @@
 | 项目管理 | `pyproject.toml` + `uv.lock`（锁定依赖，可复现） |
 | 可执行文件 | `dist/serial-toolbox.exe`（Windows x64，PyInstaller onefile，约 52 MB） |
 | 打包配方 | `serial-toolbox.spec`（PyInstaller 构建脚本） |
-| 测试套件 | `tests/`（214 用例，pytest） |
+| 测试套件 | `tests/`（222 用例，pytest） |
 | CI 流水线 | `.github/workflows/ci.yml`（ruff + ty 类型检查 + pytest + Windows 打包冒烟） |
 | 文档 | `README.md`、本文件 |
 
@@ -75,7 +76,7 @@ uv run pyinstaller serial-toolbox.spec --noconfirm --clean
 
 | 项 | 状态 |
 |----|------|
-| 自动化测试 | `uv run pytest` → **214 passed**（协议解析器往返 / 嵌套子帧 TLV 递归与变长往返与对抗性边界 / 导出 / 配置 / 日志 / 脚本引擎长度与残帧与缩进块与暂停单步与断点 / 图表通道模型与视图 / I2C 适配层与 EEPROM 分页读写 / UI 面板与行号槽与 I2C 面板与线程编组 / pyserial 传输端到端） |
+| 自动化测试 | `uv run pytest` → **222 passed**（协议解析器往返 / 嵌套子帧 TLV 递归与变长往返与对抗性边界 / 导出 / 配置 / 日志 / 脚本引擎长度与残帧与缩进块与暂停单步与断点 / 图表通道模型与视图 / I2C 适配层与 EEPROM 分页读写 / UI 面板与行号槽与 I2C 面板与线程编组 / pyserial 传输端到端） |
 | 静态检查 | `uv run ruff check src/ tests/` → **All checks passed** |
 | 代码格式 | `uv run ruff format --check .` → **已统一**（ruff 默认风格；CI 与 pre-commit 均已锁定） |
 | 类型检查 | `uv run ty check src/ tests/` → **All checks passed**（51 处诊断已全部修复；门禁范围含 tests/）；交叉验证 `pyright src/ tests/` → **0 error** |
@@ -124,6 +125,10 @@ uv run ruff format .             # 就地格式化（CI 里跑的是 --check，�
     与子字段 `sub_cmd / sub_len / sub_data (size_from sub_len)` →「保存」→ 协议下拉出现
     `Nested-TLV-Packet`；「自动检测」喂入一帧含多个 TLV 块的数据，解析面板应把数据段拆成
     子命令/子长度/子数据列表，而非一坨 hex；改子数据长度后整帧长度与 CRC 仍校验通过。
+14. **会话录制/回放**：「⏺ 录制/回放」→「开始录制」→ 产生 RX/TX →「停止录制」→「保存录制」；
+    「加载录制」后「播放」应按原时间间隔回放，「单帧」逐条前进且不会写入真实串口。
+15. **接收辅助**：接收区搜索能命中并前后跳转；「暂停显示」期间停止追加文本但解析/绘图继续，
+    取消后补显；GBK 设备中文不乱码；发送行尾可切 LF/CRLF/CR。
 
 ---
 
@@ -133,7 +138,7 @@ uv run ruff format .             # 就地格式化（CI 里跑的是 --check，�
 
 - **代码签名**：exe 未签名，Windows SmartScreen 可能提示；正式发布建议代码签名。
 - **测试覆盖**：已覆盖核心解析器往返、导出、配置、日志、脚本引擎（含断点跨运行存活）、图表通道、
-  I2C 适配层与 EEPROM 分页读写（仿真总线）、i18n 与 UI 构造（214 用例），
+  I2C 适配层与 EEPROM 分页读写（仿真总线）、i18n 与 UI 构造（222 用例），
   含 pyserial socket 传输的真实收发端到端测试；CH347/CH341 只验到适配器的帧构造层（厂商 DLL 用替身），
   真机路径需人工确认。
 - **断点粒度**：脚本按顶层语句切分执行（缩进块必须整体交给 `exec`），块内断点是在整块开始

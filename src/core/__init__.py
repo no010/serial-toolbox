@@ -9,6 +9,7 @@ from .protocol_parser import CRC16, ModbusRTU, ProtocolParser
 from .protocol_plugin import ParsedFrame, ProtocolParserBase, ProtocolRegistry, StreamProtocolParser
 from .script_engine import EXAMPLE_SCRIPTS, ScriptContext, ScriptEngine, ScriptState
 from .serial_manager import DataFormat, SerialConfig, SerialManager
+from .session_replay import RecordedFrame, SessionRecording
 
 __all__ = [
     "AppConfig",
@@ -37,4 +38,6 @@ __all__ = [
     "DataFormat",
     "SerialConfig",
     "SerialManager",
+    "RecordedFrame",
+    "SessionRecording",
 ]

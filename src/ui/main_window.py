@@ -8,7 +8,7 @@ import sys
 from datetime import datetime
 
 from PyQt6.QtCore import QRect, Qt, QTimer, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QAction, QCloseEvent, QFont, QIcon, QTextCursor
+from PyQt6.QtGui import QAction, QCloseEvent, QFont, QIcon, QTextCursor, QTextDocument
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -38,11 +38,13 @@ from PyQt6.QtWidgets import (
 )
 
 from src.core.config_manager import ConfigManager
+from src.core.data_exporter import DataExporter
 from src.core.log_rotator import LogConfig, RotatingLogWriter
 from src.core.multi_serial_manager import MultiSerialManager
 from src.core.protocol_parser import CRC16, ModbusRTU
 from src.core.protocol_plugin import ProtocolRegistry, StreamProtocolParser
 from src.core.serial_manager import DataFormat, SerialConfig, SerialManager
+from src.core.session_replay import SessionRecording
 from src.ui.enhanced_chart import EnhancedChart
 
 # 扩展面板
@@ -58,6 +60,7 @@ from src.ui.i2c_panel import I2CPanel
 from src.ui.i18n import I18nManager, Language
 from src.ui.icons import icon_file
 from src.ui.multi_port_dialog import MultiPortManagerDialog
+from src.ui.replay_panel import ReplayPanel
 from src.ui.theme_manager import ThemeManager, ThemeMode
 
 # ─── 预设指令编辑对话框 ─────────────────────────────────────
@@ -312,6 +315,12 @@ class SerialToolboxMainWindow(QMainWindow):
         # 界面语言，选择持久化在配置里
         self.i18n = I18nManager.from_value(self.app_config.language)
 
+        # 会话录制与结构化导出
+        self.recorder = SessionRecording()
+        self.exporter = DataExporter()
+        self.display_paused = False
+        self.pending_display: list[str] = []
+
         # 串口管理器
         self.serial_manager = SerialManager()
 
@@ -466,6 +475,11 @@ class SerialToolboxMainWindow(QMainWindow):
         self.script_panel = ScriptEditorPanel(self.serial_manager, i18n=self.i18n)
         self.bottom_tabs.addTab(self.script_panel, "")
 
+        # 会话录制与回放
+        self.replay_panel = ReplayPanel(self.recorder, i18n=self.i18n)
+        self.replay_panel.frame_replayed.connect(self._on_frame_replayed)
+        self.bottom_tabs.addTab(self.replay_panel, "")
+
         # 多串口对比
         self.compare_panel = MultiSerialComparePanel(self.multi_manager, i18n=self.i18n)
         self.bottom_tabs.addTab(self.compare_panel, "")
@@ -487,6 +501,7 @@ class SerialToolboxMainWindow(QMainWindow):
         # 菜单
         self.file_menu.setTitle(tr("menu_file"))
         self.export_action.setText(tr("menu_export"))
+        self.save_recording_action.setText(tr("menu_save_recording"))
         self.exit_action.setText(tr("menu_exit"))
         self.settings_menu.setTitle(tr("menu_settings"))
         self.clear_action.setText(tr("menu_clear"))
@@ -521,6 +536,11 @@ class SerialToolboxMainWindow(QMainWindow):
         self.hex_receive_check.setText(tr("check_hex_display"))
         self.timestamp_check.setText(tr("check_timestamp"))
         self.auto_scroll_check.setText(tr("check_auto_scroll"))
+        self.pause_display_check.setText(tr("check_pause_display"))
+        self.encoding_label.setText(tr("label_encoding"))
+        self.search_input.setPlaceholderText(tr("placeholder_search"))
+        self.search_prev_btn.setText(tr("btn_search_prev"))
+        self.search_next_btn.setText(tr("btn_search_next"))
         self.clear_receive_btn.setText(tr("btn_clear"))
         self.receive_tabs.setTabText(0, tr("tab_text"))
         self.receive_tabs.setTabText(1, tr("tab_chart"))
@@ -552,6 +572,7 @@ class SerialToolboxMainWindow(QMainWindow):
         self.history_label.setText(tr("label_history"))
         self.send_input.setPlaceholderText(tr("placeholder_send"))
         self.send_btn.setText(tr("btn_send"))
+        self.line_ending_label.setText(tr("label_line_ending"))
 
         # 预设指令
         self.presets_group.setTitle(tr("group_presets"))
@@ -565,7 +586,8 @@ class SerialToolboxMainWindow(QMainWindow):
 
         # 底部 Tab
         self.bottom_tabs.setTabText(0, tr("tab_script"))
-        self.bottom_tabs.setTabText(1, tr("tab_compare"))
+        self.bottom_tabs.setTabText(1, tr("tab_replay"))
+        self.bottom_tabs.setTabText(2, tr("tab_compare"))
 
         # 状态栏
         if not self.serial_manager.is_connected:
@@ -582,6 +604,7 @@ class SerialToolboxMainWindow(QMainWindow):
         self.chart.retranslate_ui()
         self.modbus_response_panel.retranslate_ui()
         self.script_panel.retranslate_ui()
+        self.replay_panel.retranslate_ui()
         self.compare_panel.retranslate_ui()
         self.i2c_panel.retranslate_ui()
 
@@ -599,6 +622,10 @@ class SerialToolboxMainWindow(QMainWindow):
         self.export_action.setShortcut("Ctrl+E")
         self.export_action.triggered.connect(self.export_log)
         self.file_menu.addAction(self.export_action)
+
+        self.save_recording_action = QAction("", self)
+        self.save_recording_action.triggered.connect(self._save_recording)
+        self.file_menu.addAction(self.save_recording_action)
 
         self.file_menu.addSeparator()
 
@@ -778,6 +805,29 @@ class SerialToolboxMainWindow(QMainWindow):
         self.auto_scroll_check.setChecked(True)
         control_layout.addWidget(self.auto_scroll_check)
 
+        self.pause_display_check = QCheckBox()
+        self.pause_display_check.stateChanged.connect(self._on_display_paused)
+        control_layout.addWidget(self.pause_display_check)
+
+        self.encoding_label = QLabel()
+        control_layout.addWidget(self.encoding_label)
+        self.encoding_combo = QComboBox()
+        self.encoding_combo.addItems(["UTF-8", "GBK"])
+        control_layout.addWidget(self.encoding_combo)
+
+        self.search_input = QLineEdit()
+        self.search_input.setMaximumWidth(180)
+        self.search_input.returnPressed.connect(self.find_next)
+        control_layout.addWidget(self.search_input)
+
+        self.search_prev_btn = QPushButton()
+        self.search_prev_btn.clicked.connect(self.find_previous)
+        control_layout.addWidget(self.search_prev_btn)
+
+        self.search_next_btn = QPushButton()
+        self.search_next_btn.clicked.connect(self.find_next)
+        control_layout.addWidget(self.search_next_btn)
+
         control_layout.addStretch()
 
         self.clear_receive_btn = QPushButton()
@@ -892,6 +942,12 @@ class SerialToolboxMainWindow(QMainWindow):
         self.send_input.setFont(QFont("Consolas", 10))
         self.send_input.returnPressed.connect(self.send_data)
         layout.addWidget(self.send_input)
+
+        self.line_ending_label = QLabel()
+        layout.addWidget(self.line_ending_label)
+        self.line_ending_combo = QComboBox()
+        self.line_ending_combo.addItems(["LF (\\n)", "CRLF (\\r\\n)", "CR (\\r)", "None"])
+        layout.addWidget(self.line_ending_combo)
 
         # 发送按钮
         btn_layout = QHBoxLayout()
@@ -1045,6 +1101,8 @@ class SerialToolboxMainWindow(QMainWindow):
     @pyqtSlot(bytes)
     def on_serial_data_received(self, data: bytes):
         """串口数据接收回调（由 data_received 信号编组到 GUI 线程）"""
+        self.recorder.record(data, "RX")
+        self.exporter.add_record(datetime.now().isoformat(), "RX", "Raw", data, {})
         self.received_bytes += len(data)
 
         # 文本显示
@@ -1062,21 +1120,74 @@ class SerialToolboxMainWindow(QMainWindow):
         # 日志记录
         self.log_writer.write_rx(data, self.hex_receive_check.isChecked())
 
-    def display_received_data(self, data: bytes):
+    def display_received_data(
+        self, data: bytes, timestamp: str | None = None, prefix: str = ""
+    ):
         """显示接收的数据"""
         if self.hex_receive_check.isChecked():
             text = " ".join(f"{b:02X}" for b in data)
         else:
-            text = data.decode("utf-8", errors="replace")
+            encoding = "gbk" if self.encoding_combo.currentText() == "GBK" else "utf-8"
+            text = data.decode(encoding, errors="replace")
 
         if self.timestamp_check.isChecked():
-            timestamp = datetime.now().strftime("[%H:%M:%S.%f]")[:-3]
-            text = f"{timestamp} {text}"
+            stamp = timestamp or datetime.now().strftime("[%H:%M:%S.%f]")[:-3]
+            text = f"{stamp} {text}"
+        if prefix:
+            text = f"{text} {prefix}"
+
+        if self.display_paused:
+            self.pending_display.append(text)
+            if len(self.pending_display) > 10000:
+                del self.pending_display[:-10000]
+            return
 
         self.receive_text.append(text)
-
         if self.auto_scroll_check.isChecked():
             self.receive_text.moveCursor(QTextCursor.MoveOperation.End)
+
+    def _on_display_paused(self, state):
+        self.display_paused = state == Qt.CheckState.Checked.value
+        if not self.display_paused:
+            pending, self.pending_display = self.pending_display, []
+            self.receive_text.append("\n".join(pending))
+            if self.auto_scroll_check.isChecked():
+                self.receive_text.moveCursor(QTextCursor.MoveOperation.End)
+
+    def find_next(self):
+        self._find_in_receive(False)
+
+    def find_previous(self):
+        self._find_in_receive(True)
+
+    def _find_in_receive(self, backward: bool):
+        query = self.search_input.text()
+        if not query:
+            return
+        flags = (
+            QTextDocument.FindFlag.FindBackward
+            if backward
+            else QTextDocument.FindFlag(0)
+        )
+        found = self.receive_text.find(query, flags)
+        if not found:
+            cursor = self.receive_text.textCursor()
+            cursor.movePosition(
+                QTextCursor.MoveOperation.End
+                if backward
+                else QTextCursor.MoveOperation.Start
+            )
+            self.receive_text.setTextCursor(cursor)
+            self.receive_text.find(query, flags)
+
+    def _on_frame_replayed(self, frame, direction: str):
+        if direction == "RX":
+            self.display_received_data(frame.raw_data, frame.timestamp, "[REPLAY RX]")
+            self.chart.feed_raw(frame.raw_data)
+            self.chart.feed_registers(self.modbus_response_panel.feed_data(frame.raw_data))
+            self._parse_protocol_data(frame.raw_data)
+        else:
+            self.display_received_data(frame.raw_data, frame.timestamp, "[REPLAY TX]")
 
     def send_data(self):
         """发送数据"""
@@ -1105,13 +1216,22 @@ class SerialToolboxMainWindow(QMainWindow):
             fmt = DataFormat.ASCII
 
         if self.newline_check.isChecked() and fmt == DataFormat.ASCII:
-            text += "\n"
+            ending = self.line_ending_combo.currentText()
+            text += {
+                "LF (\\n)": "\n",
+                "CRLF (\\r\\n)": "\r\n",
+                "CR (\\r)": "\r",
+            }.get(ending, "")
 
         if self.serial_manager.send_text(text, fmt):
-            self.sent_bytes += len(text.encode("utf-8"))
+            payload = bytes.fromhex(text) if fmt == DataFormat.HEX else text.encode("utf-8")
+            self.recorder.record(payload, "TX")
+            self.exporter.add_record(datetime.now().isoformat(), "TX", "Raw", payload, {})
+            self.sent_bytes += len(payload)
+            self.display_received_data(payload, prefix="[TX]")
 
             # 日志记录
-            self.log_writer.write_tx(text.encode("utf-8"), self.hex_send_check.isChecked())
+            self.log_writer.write_tx(payload, self.hex_send_check.isChecked())
 
     def _send_modbus_frame(self, frame: bytes):
         """发送 Modbus 帧"""
@@ -1121,6 +1241,8 @@ class SerialToolboxMainWindow(QMainWindow):
             )
             return
         if self.serial_manager.send(frame):
+            self.recorder.record(frame, "TX")
+            self.exporter.add_record(datetime.now().isoformat(), "TX", "Raw", frame, {})
             self.sent_bytes += len(frame)
             hex_str = " ".join(f"{b:02X}" for b in frame)
             timestamp = datetime.now().strftime("[%H:%M:%S.%f]")[:-3]
@@ -1272,7 +1394,11 @@ class SerialToolboxMainWindow(QMainWindow):
 
         fmt = DataFormat.HEX if is_hex else DataFormat.ASCII
         if self.serial_manager.send_text(data_text, fmt):
-            self.sent_bytes += len(data_text.encode("utf-8"))
+            payload = bytes.fromhex(data_text) if is_hex else data_text.encode("utf-8")
+            self.recorder.record(payload, "TX")
+            self.exporter.add_record(datetime.now().isoformat(), "TX", "Raw", payload, {})
+            self.sent_bytes += len(payload)
+            self.display_received_data(payload, prefix="[TX]")
 
     # ─── 日志设置 ────────────────────────────────────────────
 
@@ -1317,6 +1443,7 @@ class SerialToolboxMainWindow(QMainWindow):
 
     def _add_protocol_frame(self, frame):
         """添加协议帧到表格：每个字段一行"""
+        self.exporter.add_from_parsed_frame(frame)
         raw_hex = " ".join(f"{b:02X}" for b in frame.raw_data[:20])
         if len(frame.raw_data) > 20:
             raw_hex += "..."
@@ -1352,6 +1479,9 @@ class SerialToolboxMainWindow(QMainWindow):
         )
 
     # ─── 多串口管理器对话框 ──────────────────────────────────
+
+    def _save_recording(self):
+        self.replay_panel.save_recording()
 
     def _show_multi_port_manager(self):
         """显示多串口管理器对话框"""
@@ -1415,6 +1545,12 @@ class SerialToolboxMainWindow(QMainWindow):
         self.auto_scroll_check.setChecked(cfg.auto_scroll)
         self.newline_check.setChecked(cfg.send_newline)
         self.auto_send_interval.setText(str(cfg.auto_send_interval))
+        self.encoding_combo.setCurrentText(
+            "GBK" if cfg.receive_encoding.upper() == "GBK" else "UTF-8"
+        )
+        self.line_ending_combo.setCurrentIndex(
+            {"CRLF": 1, "CR": 2, "NONE": 3}.get(cfg.line_ending.upper(), 0)
+        )
 
     def save_config(self):
         """保存当前配置"""
@@ -1428,6 +1564,8 @@ class SerialToolboxMainWindow(QMainWindow):
         cfg.show_timestamp = self.timestamp_check.isChecked()
         cfg.auto_scroll = self.auto_scroll_check.isChecked()
         cfg.send_newline = self.newline_check.isChecked()
+        cfg.receive_encoding = self.encoding_combo.currentText()
+        cfg.line_ending = ["LF", "CRLF", "CR", "NONE"][self.line_ending_combo.currentIndex()]
         try:
             cfg.auto_send_interval = int(self.auto_send_interval.text())
         except ValueError:
@@ -1454,6 +1592,8 @@ class SerialToolboxMainWindow(QMainWindow):
     def clear_receive(self):
         """清空接收区"""
         self.receive_text.clear()
+        self.pending_display.clear()
+        self.exporter.clear()
         self.chart.clear()
         self.modbus_response_panel.clear()
         self.received_bytes = 0
@@ -1467,17 +1607,29 @@ class SerialToolboxMainWindow(QMainWindow):
         """导出日志"""
         from PyQt6.QtWidgets import QFileDialog
 
-        filename, _ = QFileDialog.getSaveFileName(
+        filename, selected = QFileDialog.getSaveFileName(
             self,
             self.i18n.tr("menu_export").replace("(&E)", ""),
             "",
-            "Text Files (*.txt);;CSV Files (*.csv);;All Files (*)",
+            "CSV Files (*.csv);;JSON Files (*.json);;Text Files (*.txt)",
         )
-        if filename:
+        if not filename:
+            return
+        if selected.startswith("CSV"):
+            success = self.exporter.export_csv(filename)
+        elif selected.startswith("JSON"):
+            success = self.exporter.export_json(filename)
+        else:
             with open(filename, "w", encoding="utf-8") as f:
                 f.write(self.receive_text.toPlainText())
+            success = True
+        if success:
             QMessageBox.information(
                 self, self.i18n.tr("title_success"), self.i18n.tr("msg_export_success", filename)
+            )
+        else:
+            QMessageBox.warning(
+                self, self.i18n.tr("title_warning"), self.i18n.tr("msg_no_export_data")
             )
 
     def show_about(self):
@@ -1493,6 +1645,7 @@ class SerialToolboxMainWindow(QMainWindow):
 
         # 停止定时器
         self.auto_send_timer.stop()
+        self.replay_panel.stop()
 
         # 关闭日志
         self.log_writer.close()
