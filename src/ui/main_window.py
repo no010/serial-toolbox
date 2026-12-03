@@ -1120,9 +1120,7 @@ class SerialToolboxMainWindow(QMainWindow):
         # 日志记录
         self.log_writer.write_rx(data, self.hex_receive_check.isChecked())
 
-    def display_received_data(
-        self, data: bytes, timestamp: str | None = None, prefix: str = ""
-    ):
+    def display_received_data(self, data: bytes, timestamp: str | None = None, prefix: str = ""):
         """显示接收的数据"""
         if self.hex_receive_check.isChecked():
             text = " ".join(f"{b:02X}" for b in data)
@@ -1164,18 +1162,12 @@ class SerialToolboxMainWindow(QMainWindow):
         query = self.search_input.text()
         if not query:
             return
-        flags = (
-            QTextDocument.FindFlag.FindBackward
-            if backward
-            else QTextDocument.FindFlag(0)
-        )
+        flags = QTextDocument.FindFlag.FindBackward if backward else QTextDocument.FindFlag(0)
         found = self.receive_text.find(query, flags)
         if not found:
             cursor = self.receive_text.textCursor()
             cursor.movePosition(
-                QTextCursor.MoveOperation.End
-                if backward
-                else QTextCursor.MoveOperation.Start
+                QTextCursor.MoveOperation.End if backward else QTextCursor.MoveOperation.Start
             )
             self.receive_text.setTextCursor(cursor)
             self.receive_text.find(query, flags)

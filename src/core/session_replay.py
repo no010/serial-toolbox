@@ -70,14 +70,16 @@ class SessionRecording:
             if started_at is None:
                 return
             elapsed = time.monotonic() - started_at
-            self.frames.append(RecordedFrame(
-                elapsed=elapsed,
-                direction=direction,
-                raw_hex=data.hex(" ").upper(),
-                timestamp=datetime.now().isoformat(timespec="milliseconds"),
-            ))
+            self.frames.append(
+                RecordedFrame(
+                    elapsed=elapsed,
+                    direction=direction,
+                    raw_hex=data.hex(" ").upper(),
+                    timestamp=datetime.now().isoformat(timespec="milliseconds"),
+                )
+            )
             if len(self.frames) > self.max_frames:
-                del self.frames[:len(self.frames) - self.max_frames]
+                del self.frames[: len(self.frames) - self.max_frames]
 
     def save(self, filepath: str | Path):
         with self._lock:
